@@ -59,6 +59,27 @@ def get_connection():
             description TEXT DEFAULT ''
         )
     """)
+    columns = {
+        row[1]
+        for row in conn.execute("PRAGMA table_info(expenses)")
+    }
+    if "description" not in columns:
+        conn.execute(
+            "ALTER TABLE expenses ADD COLUMN description TEXT DEFAULT ''"
+        )
+        if "note" in columns:
+            conn.execute(
+                "UPDATE expenses SET description = note "
+                "WHERE description IS NULL OR description = ''"
+            )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_expenses_date "
+        "ON expenses(date)"
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_expenses_category "
+        "ON expenses(category)"
+    )
     conn.commit()
     return conn
 
@@ -142,6 +163,8 @@ class ExpenseApp:
         self.sort_reverse = True
         self.rows = []
         self.status_job = None
+        self.filter_job = None
+        self.month_spending = 0.0
 
         # Form
         self.date_var = tk.StringVar(value=date.today().isoformat())
@@ -188,7 +211,7 @@ class ExpenseApp:
         ):
             variable.trace_add(
                 "write",
-                lambda *_: self.refresh()
+                lambda *_: self.schedule_refresh()
             )
 
         self.root.bind(
@@ -665,7 +688,7 @@ class ExpenseApp:
 
     def update_progress(self):
         _, limit = self.get_budget()
-        spending = self.current_month_total()
+        spending = self.month_spending
 
         if limit <= 0:
             self.progress["value"] = 0
@@ -1216,6 +1239,19 @@ class ExpenseApp:
         self.category_combo["values"] = categories
         self.filter_combo["values"] = ["All"] + categories
 
+    def schedule_refresh(self):
+        if self.filter_job:
+            try:
+                self.root.after_cancel(self.filter_job)
+            except tk.TclError:
+                pass
+
+        self.filter_job = self.root.after(250, self.run_scheduled_refresh)
+
+    def run_scheduled_refresh(self):
+        self.filter_job = None
+        self.refresh()
+
     def refresh(self):
         sql = """
             SELECT id, date, amount, category, description
@@ -1284,6 +1320,7 @@ class ExpenseApp:
         )
 
         self.render_table()
+        self.month_spending = self.current_month_total()
         self.update_dashboard()
 
     def render_table(self):
@@ -1350,7 +1387,7 @@ class ExpenseApp:
 
     def update_dashboard(self):
         salary, limit = self.get_budget()
-        spending = self.current_month_total()
+        spending = self.month_spending
 
         by_category = defaultdict(float)
 
